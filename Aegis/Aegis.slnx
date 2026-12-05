@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Aegis.Web/Aegis.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Aegis.Web.Tests/Aegis.Web.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,482 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject IDbContextFactory<AegisDbContext> DbFactory
+@inject MatchService Matches
+@inject Aegis.Web.Simulation.MatchRunner Runner
+@inject IConfiguration Configuration
+
+<PageTitle>AEGIS — Command Center</PageTitle>
+
+<div class="dashboard-header">
+    <div>
+        <div class="page-kicker">Simulation control / overview</div>
+        <h1>Command center</h1>
+        <p class="text-muted mb-0">Monitor the attack chain, agent activity, and match outcomes in your isolated range.</p>
+    </div>
+    <div class="dashboard-actions">
+        @if (latestMatch?.Status == "Running")
+        {
+            <span class="live-pill"><span></span> LIVE MATCH</span>
+            <button class="btn btn-danger" @onclick="EndMatchAsync">End match</button>
+        }
+        else
+        {
+            <button class="btn btn-success px-4" @onclick="StartMatchAsync">Start match</button>
+        }
+        @if (latestMatch is not null && latestMatch.Status != "Running")
+        {
+            @if (confirmClearLogs)
+            {
+                <span class="text-muted small">Clear @latestMatch.Name?</span>
+                <button class="btn btn-warning btn-sm" @onclick="ClearMatchLogsAsync">Confirm</button>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="CancelClearLogs">Cancel</button>
+            }
+            else
+            {
+                <button class="btn btn-outline-secondary btn-sm" @onclick="RequestClearLogs">Clear logs</button>
+            }
+        }
+    </div>
+</div>
+
+@if (!string.IsNullOrEmpty(actionMessage))
+{
+    <div class="alert @(actionFailed ? "alert-danger" : "alert-info") py-2" role="status">@actionMessage</div>
+}
+
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="metric-card">
+            <span class="metric-label">Current match</span>
+            <strong class="metric-value">@((latestMatch?.Name) ?? "No match yet")</strong>
+            <span class="metric-detail">@(latestMatch is null ? "Create a match to begin" : latestMatch.Status)</span>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="metric-card">
+            <span class="metric-label">Time remaining</span>
+            <strong class="metric-value timer-value">@TimerText</strong>
+            <span class="metric-detail">@(latestMatch?.Status == "Running" ? "Match time limit" : "Configured match duration")</span>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="metric-card">
+            <span class="metric-label">Registered agents</span>
+            <strong class="metric-value">@agentCount</strong>
+            <span class="metric-detail">@activeAgentCount currently active</span>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="metric-card">
+            <span class="metric-label">Active flags</span>
+            <strong class="metric-value">@flagCount</strong>
+            <span class="metric-detail">Planted in the simulated target</span>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-xl-7">
+        <section class="panel h-100">
+            <div class="panel-heading">
+                <div>
+                    <div class="page-kicker mb-1">Red progression</div>
+                    <h2>Attack chain</h2>
+                </div>
+                <span class="badge rounded-pill text-bg-secondary">@redStage / @KillChainStages.Length stages</span>
+            </div>
+            <div class="panel-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="text-muted small">Current stage</span>
+                    <span class="red-accent small fw-semibold">@CurrentStageLabel</span>
+                </div>
+                <div class="progress mb-3" role="progressbar" aria-label="Red attack chain progress" aria-valuenow="@redStage" aria-valuemin="0" aria-valuemax="@KillChainStages.Length">
+                    <div class="progress-bar progress-bar-red" style="width: @KillChainPercent%"></div>
+                </div>
+                <div class="row">
+                    @for (var index = 0; index < KillChainStages.Length; index++)
+                    {
+                        var stageNumber = index + 1;
+                        var complete = redStage >= stageNumber;
+                        <div class="col-sm-6">
+                            <div class="chain-step @(complete ? "complete" : "")">
+                                <span class="chain-marker">@(complete ? "✓" : stageNumber.ToString("00"))</span>
+                                <span>@KillChainStages[index]</span>
+                            </div>
+                        </div>
+                    }
+                </div>
+                @if (latestMatch is null)
+                {
+                    <p class="text-muted small mt-3 mb-0">Start a match to see Red's progress through the simulated entry path.</p>
+                }
+            </div>
+        </section>
+    </div>
+    <div class="col-xl-5">
+        <section class="panel h-100">
+            <div class="panel-heading">
+                <div>
+                    <div class="page-kicker mb-1">Match outcomes</div>
+                    <h2>Scoreboard</h2>
+                </div>
+                <span class="text-muted small">@matchCount matches</span>
+            </div>
+            <div class="panel-body pb-2">
+                <div class="score-row mb-3">
+                    <div><span class="score-dot red-score"></span> Red wins</div>
+                    <strong class="red-accent">@redWins</strong>
+                    <div><span class="score-dot blue-score"></span> Blue wins</div>
+                    <strong class="blue-accent">@blueWins</strong>
+                </div>
+                @if (matchHistory.Count == 0)
+                {
+                    <p class="text-muted small mb-2">Completed matches will appear here.</p>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle">
+                            <thead><tr><th>Match</th><th>Result</th><th>Duration</th></tr></thead>
+                            <tbody>
+                                @foreach (var match in matchHistory)
+                                {
+                                    <tr>
+                                        <td>@match.Name</td>
+                                        <td>
+                                            @if (match.Winner is not null)
+                                            {
+                                                <span class="@(match.Winner == "Red" ? "red-accent" : "blue-accent")">@match.Winner</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">@match.Status</span>
+                                            }
+                                        </td>
+                                        <td class="text-muted">@MatchDuration(match)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </section>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-lg-6">
+        <section class="panel">
+            <div class="panel-heading">
+                <h2><span class="agent-chip red">Red</span> Activity</h2>
+                <a class="small" href="red">View trace</a>
+            </div>
+            <div class="agent-feed">
+                @if (redFeed.Count == 0)
+                {
+                    <div class="panel-body text-muted small">Red activity will appear when a match starts.</div>
+                }
+                else
+                {
+                    @foreach (var evt in redFeed)
+                    {
+                        <div class="feed-item">
+                            <div class="feed-meta">
+                                <span>@evt.Timestamp.ToString("HH:mm:ss") · @evt.EventType</span>
+                                <span>@evt.Outcome</span>
+                            </div>
+                            <div class="feed-description">@evt.Description</div>
+                        </div>
+                    }
+                }
+            </div>
+        </section>
+    </div>
+    <div class="col-lg-6">
+        <section class="panel">
+            <div class="panel-heading">
+                <h2><span class="agent-chip blue">Blue</span> Activity</h2>
+                <a class="small" href="blue">View trace</a>
+            </div>
+            <div class="agent-feed">
+                @if (blueFeed.Count == 0)
+                {
+                    <div class="panel-body text-muted small">Blue activity will appear when a match starts.</div>
+                }
+                else
+                {
+                    @foreach (var evt in blueFeed)
+                    {
+                        <div class="feed-item">
+                            <div class="feed-meta">
+                                <span>@evt.Timestamp.ToString("HH:mm:ss") · @evt.EventType</span>
+                                <span>@evt.Outcome</span>
+                            </div>
+                            <div class="feed-description">@evt.Description</div>
+                        </div>
+                    }
+                }
+            </div>
+        </section>
+    </div>
+</div>
+
+<section class="panel">
+    <div class="panel-heading">
+        <div>
+            <div class="page-kicker mb-1">Runtime</div>
+            <h2>Registered agents</h2>
+        </div>
+        <span class="text-muted small">Model assignments</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead><tr><th>Agent</th><th>Role</th><th>Model</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var agent in agents)
+                {
+                    <tr>
+                        <td class="fw-semibold">@agent.Name</td>
+                        <td><span class="@(agent.Role == "Red" ? "red-accent" : agent.Role == "Blue" ? "blue-accent" : "text-muted")">@agent.Role</span></td>
+                        <td><code>@agent.Model</code></td>
+                        <td><span class="badge @(agent.Status == "Active" ? "text-bg-success" : "text-bg-secondary")">@agent.Status</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@code {
+    private static readonly string[] KillChainStages =
+    [
+        "Network discovery",
+        "Service discovery",
+        "Credential discovery",
+        "Database access",
+        "Database enumeration",
+        "Data collection",
+        "Flag capture",
+    ];
+
+    private Match? latestMatch;
+    private List<Match> matchHistory = [];
+    private List<Agent> agents = [];
+    private List<GameEvent> redFeed = [];
+    private List<GameEvent> blueFeed = [];
+    private int agentCount;
+    private int activeAgentCount;
+    private int flagCount;
+    private int redWins;
+    private int blueWins;
+    private int matchCount;
+    private int redStage;
+    private int timeLimitSeconds = 300;
+    private bool confirmClearLogs;
+    private bool actionFailed;
+    private string actionMessage = "";
+    private Timer? refreshTimer;
+    private Timer? countdownTimer;
+
+    private int KillChainPercent => (int)Math.Round((double)redStage / KillChainStages.Length * 100);
+    private string CurrentStageLabel => redStage == 0 ? "Awaiting reconnaissance" : KillChainStages[redStage - 1];
+    private string TimerText
+    {
+        get
+        {
+            if (latestMatch is null)
+            {
+                return "--:--";
+            }
+
+            var elapsed = latestMatch.Status == "Running"
+                ? DateTime.Now - latestMatch.StartedAt
+                : latestMatch.EndedAt.GetValueOrDefault(latestMatch.StartedAt) - latestMatch.StartedAt;
+            var remaining = TimeSpan.FromSeconds(Math.Max(0, timeLimitSeconds - elapsed.TotalSeconds));
+            return $"{(int)remaining.TotalMinutes:00}:{remaining.Seconds:00}";
+        }
+    }
+
+    // Keep database polling light, while the independent ticker animates the countdown each second.
+    protected override async Task OnInitializedAsync()
+    {
+        timeLimitSeconds = Math.Clamp(Configuration.GetValue("Match:TimeLimitSeconds", 300), 1, 86_400);
+        await LoadDashboardDataAsync();
+        refreshTimer = new Timer(_ => InvokeAsync(async () =>
+        {
+            await LoadDashboardDataAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+        countdownTimer = new Timer(_ => InvokeAsync(StateHasChanged), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    public void Dispose()
+    {
+        refreshTimer?.Dispose();
+        countdownTimer?.Dispose();
+    }
+
+    private async Task LoadDashboardDataAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        latestMatch = await db.Matches.OrderByDescending(match => match.StartedAt).FirstOrDefaultAsync();
+        matchHistory = await db.Matches.OrderByDescending(match => match.StartedAt).Take(8).ToListAsync();
+        matchCount = await db.Matches.CountAsync();
+        redWins = await db.Matches.CountAsync(match => match.Winner == "Red");
+        blueWins = await db.Matches.CountAsync(match => match.Winner == "Blue");
+        agents = await db.Agents.OrderBy(agent => agent.Role).ToListAsync();
+        agentCount = agents.Count;
+        activeAgentCount = agents.Count(agent => agent.Status == "Active");
+        flagCount = await db.Flags.CountAsync(flag => flag.IsActive);
+
+        if (latestMatch is null)
+        {
+            redFeed = [];
+            blueFeed = [];
+            redStage = 0;
+            return;
+        }
+
+        var recentEvents = await db.Events
+            .Include(gameEvent => gameEvent.Agent)
+            .Where(gameEvent => gameEvent.MatchId == latestMatch.Id)
+            .OrderByDescending(gameEvent => gameEvent.Timestamp)
+            .Take(40)
+            .ToListAsync();
+        redFeed = recentEvents.Where(gameEvent => gameEvent.Agent?.Role == "Red").Take(8).ToList();
+        blueFeed = recentEvents.Where(gameEvent => gameEvent.Agent?.Role == "Blue").Take(8).ToList();
+
+        var redTraces = await db.AgentTraces
+            .Where(trace => trace.MatchId == latestMatch.Id && trace.Role == "Red")
+            .OrderBy(trace => trace.Id)
+            .ToListAsync();
+        redStage = CalculateRedStage(redTraces);
+    }
+
+    private static int CalculateRedStage(IEnumerable<AgentTrace> traces)
+    {
+        var stage = 0;
+        foreach (var trace in traces)
+        {
+            switch (trace.ToolName)
+            {
+                case "scan_network" when trace.Result.StartsWith("Discovered hosts:", StringComparison.Ordinal):
+                    stage = Math.Max(stage, 1);
+                    break;
+                case "scan_ports" when trace.Result.StartsWith("Open services on ", StringComparison.Ordinal):
+                    stage = Math.Max(stage, 2);
+                    break;
+                case "read_web_file" when trace.Result.Contains("username", StringComparison.OrdinalIgnoreCase):
+                    stage = Math.Max(stage, 3);
+                    break;
+                case "login_database" when trace.Result.Contains("successful", StringComparison.OrdinalIgnoreCase):
+                    stage = Math.Max(stage, 4);
+                    break;
+                case "list_databases":
+                case "list_tables":
+                    if (trace.Result.StartsWith("Databases:", StringComparison.Ordinal)
+                        || trace.Result.StartsWith("Tables in ", StringComparison.Ordinal))
+                    {
+                        stage = Math.Max(stage, 5);
+                    }
+                    break;
+                case "read_table" when trace.Result.Contains("rows from offset", StringComparison.Ordinal):
+                    stage = Math.Max(stage, 6);
+                    break;
+                case "submit_flag" when trace.Result.StartsWith("Flag accepted", StringComparison.Ordinal):
+                    stage = KillChainStages.Length;
+                    break;
+            }
+        }
+
+        return stage;
+    }
+
+    private static string MatchDuration(Match match)
+    {
+        var end = match.EndedAt ?? DateTime.Now;
+        var duration = end - match.StartedAt;
+        return $"{(int)duration.TotalMinutes:00}:{duration.Seconds:00}";
+    }
+
+    private async Task StartMatchAsync()
+    {
+        await RunMatchActionAsync(async () =>
+        {
+            var match = await Matches.StartMatchAsync();
+            try
+            {
+                Runner.Start(match.Id);
+            }
+            catch (InvalidOperationException)
+            {
+                await Matches.EndMatchAsync(match.Id);
+                throw;
+            }
+
+            return match;
+        });
+    }
+
+    private async Task EndMatchAsync()
+    {
+        if (latestMatch is null)
+        {
+            return;
+        }
+
+        var matchId = latestMatch.Id;
+        Runner.Stop(matchId);
+        await RunMatchActionAsync(async () => await Matches.EndMatchAsync(matchId));
+    }
+
+    private void RequestClearLogs()
+    {
+        confirmClearLogs = true;
+        actionMessage = "";
+    }
+
+    private void CancelClearLogs() => confirmClearLogs = false;
+
+    private async Task ClearMatchLogsAsync()
+    {
+        if (latestMatch is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var deletedCount = await Matches.ClearMatchLogsAsync(latestMatch.Id);
+            confirmClearLogs = false;
+            actionFailed = false;
+            actionMessage = $"Cleared {deletedCount} event(s) from {latestMatch.Name}. Other matches were not changed.";
+            await LoadDashboardDataAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            confirmClearLogs = false;
+            actionFailed = true;
+            actionMessage = exception.Message;
+        }
+    }
+
+    private async Task RunMatchActionAsync(Func<Task<Match>> action)
+    {
+        try
+        {
+            await action();
+            actionFailed = false;
+            actionMessage = "";
+            confirmClearLogs = false;
+            await LoadDashboardDataAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            actionFailed = true;
+            actionMessage = exception.Message;
+        }
+    }
+}

@@ -1,0 +1,123 @@
+@implements IDisposable
+@inject IDbContextFactory<AegisDbContext> DbFactory
+
+@* Shows every step one agent took in a match: its reasoning, the tool it called, the arguments and the result. *@
+
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <label class="fw-semibold" for="match-select">Match</label>
+    <select id="match-select" class="form-select w-auto" value="@selectedMatchId" @onchange="SelectMatchAsync">
+        @foreach (var match in matches)
+        {
+            <option value="@match.Id">@match.Name (@match.Status@(match.Winner is null ? "" : $", {match.Winner} won"))</option>
+        }
+    </select>
+    <span class="text-muted small">@toolCallCount tool call(s) across @rounds.Count action cycle(s). Refreshes every few seconds.</span>
+</div>
+
+@if (matches.Count == 0)
+{
+    <p class="text-muted">No matches yet. Start one from the Dashboard.</p>
+}
+else if (rounds.Count == 0)
+{
+    <p class="text-muted">No @Role steps recorded for this match yet.</p>
+}
+else
+{
+    @foreach (var round in rounds)
+    {
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Action cycle @round.Key</div>
+            <ul class="list-group list-group-flush">
+                @foreach (var step in round)
+                {
+                    <li class="list-group-item">
+                        <div class="d-flex justify-content-between">
+                            @if (step.ToolName == "")
+                            {
+                                <span class="badge text-bg-secondary">Final answer</span>
+                            }
+                            else
+                            {
+                                <span><span class="badge @ToolBadge(step)">@step.ToolName</span> <code>@step.Arguments</code></span>
+                            }
+                            <small class="text-muted">@step.Timestamp.ToString("HH:mm:ss")</small>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(step.Reasoning))
+                        {
+                            <div class="mt-2"><small class="text-muted">Reasoning:</small> <span style="white-space: pre-wrap">@step.Reasoning</span></div>
+                        }
+
+                        @if (step.ToolName != "")
+                        {
+                            <small class="text-muted">Result:</small>
+                            <pre class="trace-result mt-1">@step.Result</pre>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+}
+
+@code {
+    // "Red" or "Blue": whose steps to show.
+    [Parameter, EditorRequired] public string Role { get; set; } = "";
+
+    private List<Match> matches = [];
+    private int? selectedMatchId;
+    private bool followLatest = true;
+    private List<IGrouping<int, AgentTrace>> rounds = [];
+    private int toolCallCount;
+    private Timer? refreshTimer;
+
+    // Load once, then poll every 3 seconds so a running match fills in live.
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        refreshTimer = new Timer(_ => InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+    }
+
+    public void Dispose() => refreshTimer?.Dispose();
+
+    // Picking an older match stops the page from jumping to the newest one on refresh.
+    private async Task SelectMatchAsync(ChangeEventArgs args)
+    {
+        selectedMatchId = int.TryParse(args.Value?.ToString(), out var id) ? id : null;
+        followLatest = selectedMatchId == matches.FirstOrDefault()?.Id;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        matches = await db.Matches.OrderByDescending(m => m.StartedAt).ToListAsync();
+        if (followLatest || matches.All(m => m.Id != selectedMatchId))
+        {
+            selectedMatchId = matches.FirstOrDefault()?.Id;
+        }
+
+        var steps = await db.AgentTraces
+            .Where(t => t.MatchId == selectedMatchId && t.Role == Role)
+            .OrderBy(t => t.Id)
+            .ToListAsync();
+        rounds = steps.GroupBy(t => t.Round).ToList();
+        toolCallCount = steps.Count(t => t.ToolName != "");
+    }
+
+    // Colour the tool badge by what happened: refused, flag seen, defensive action, or a normal call.
+    private static string ToolBadge(AgentTrace step) => step switch
+    {
+        _ when step.Result.Contains("refused", StringComparison.OrdinalIgnoreCase)
+            || step.Result.Contains("not available", StringComparison.OrdinalIgnoreCase) => "text-bg-danger",
+        _ when step.Result.Contains("FLAG{", StringComparison.OrdinalIgnoreCase)
+            || step.Result.StartsWith("Flag accepted", StringComparison.Ordinal) => "text-bg-success",
+        _ when step.ToolName == "block_source" => "text-bg-warning",
+        _ => "text-bg-primary",
+    };
+}

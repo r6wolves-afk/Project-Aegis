@@ -1,0 +1,29 @@
+﻿@inherits LayoutComponentBase
+
+<div class="page">
+    <div class="sidebar">
+        <NavMenu />
+    </div>
+
+    <main class="main-panel">
+        <header class="top-row">
+            <div class="topbar-title">
+                <span class="status-pulse" aria-hidden="true"></span>
+                <span>AEGIS</span>
+                <span class="topbar-divider">/</span>
+                <span class="topbar-context">SIMULATION CONTROL</span>
+            </div>
+            <div class="topbar-environment"><span class="environment-dot"></span> ISOLATED TRAINING LAB</div>
+        </header>
+
+        <article class="content">
+            @Body
+        </article>
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>

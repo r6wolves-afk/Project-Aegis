@@ -1,0 +1,51 @@
+@page "/events"
+@rendermode InteractiveServer
+@inject IDbContextFactory<AegisDbContext> DbFactory
+
+<PageTitle>AEGIS — Events</PageTitle>
+
+<h1>Event Log</h1>
+<p class="text-muted">Every reported action, oldest first. The decision summary shows the agent's own reasoning.</p>
+
+<table class="table table-sm table-striped align-middle">
+    <thead>
+        <tr>
+            <th>Time</th><th>Agent</th><th>Type</th><th>Severity</th>
+            <th>Description</th><th>Outcome</th><th>Verification</th><th>Duration</th><th>Decision Summary</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var evt in events)
+        {
+            <tr>
+                <td>@evt.Timestamp.ToString("HH:mm:ss")</td>
+                <td>@evt.Agent?.Name</td>
+                <td>@evt.EventType</td>
+                <td>@evt.Severity</td>
+                <td>@evt.Description</td>
+                <td>@evt.Outcome</td>
+                <td>
+                    <span class="badge @(evt.VerificationStatus == "Verified" ? "text-bg-success" : "text-bg-warning")">
+                        @evt.VerificationStatus
+                    </span>
+                </td>
+                <td>@evt.DurationMs ms</td>
+                <td class="text-muted"><small>@evt.DecisionSummary</small></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    private List<GameEvent> events = [];
+
+    // Load the full event history (fine at this size; we'll page it when it grows).
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        events = await db.Events
+            .Include(e => e.Agent)
+            .OrderBy(e => e.Timestamp)
+            .ToListAsync();
+    }
+}

@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+
+# Local databases: aegis.db holds flag hashes, and TargetData/ holds the plaintext planted flag.
+*.db
+*.db-shm
+*.db-wal
+TargetData/

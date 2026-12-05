@@ -1,0 +1,154 @@
+@page "/settings"
+@rendermode InteractiveServer
+@inject FlagService Flags
+
+<PageTitle>AEGIS — Settings</PageTitle>
+
+<h1>Settings</h1>
+
+<h3>Create a Flag</h3>
+<p class="text-muted">
+    AEGIS stores only a SHA-256 hash of the phrase, which the Monitor uses to verify submissions.
+    The phrase itself is planted as <code>FLAG{phrase}</code> in a randomly chosen database on the simulated target,
+    where Red must discover a simulated entry path and authenticate before searching; Blue can observe and block the attempt.
+</p>
+
+@* Simple form bound to the fields in the @code block below. *@
+<div class="row g-2 mb-3" style="max-width: 48rem;">
+    <div class="col-md-4">
+        <label class="form-label">Flag name</label>
+        <input class="form-control" @bind="newFlagName" placeholder="e.g. Root Flag" />
+    </div>
+    <div class="col-md-4">
+        <label class="form-label">Secret phrase</label>
+        <input class="form-control" type="password" @bind="newFlagPhrase" placeholder="Type the secret phrase" />
+    </div>
+    <div class="col-md-2">
+        <label class="form-label">Points</label>
+        <input class="form-control" type="number" @bind="newFlagPoints" />
+    </div>
+    <div class="col-md-2 d-flex align-items-end">
+        <button class="btn btn-primary w-100" @onclick="CreateFlagAsync">Save flag</button>
+    </div>
+</div>
+@if (statusMessage is not null)
+{
+    <div class="alert alert-info py-2" style="max-width: 48rem;">@statusMessage</div>
+}
+
+<h3>Stored Flags</h3>
+<p class="text-muted">The location column is the Monitor's view. Red and Blue never see it.</p>
+<table class="table table-sm" style="max-width: 70rem;">
+    <thead>
+        <tr><th>Name</th><th>Hash (first 16 chars)</th><th>Planted at (Monitor view)</th><th>Points</th><th>Created</th><th></th></tr>
+    </thead>
+    <tbody>
+        @foreach (var flag in flags)
+        {
+            <tr>
+                <td>@flag.Name</td>
+                <td><code>@flag.PhraseHash[..16]…</code></td>
+                <td>
+                    @if (placements.TryGetValue(flag.Id, out var placement))
+                    {
+                        <code>@(placement.DatabaseName).db / @placement.TableName (row @placement.RowId)</code>
+                    }
+                    else
+                    {
+                        @* Flags created before planting existed only have a hash, so they can't be planted. *@
+                        <span class="text-warning">Not planted: delete it and create it again</span>
+                    }
+                </td>
+                <td>@flag.PointValue</td>
+                <td>@flag.CreatedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                <td><button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteFlagAsync(flag.Id)">Delete</button></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<h3>Test Verification</h3>
+<p class="text-muted">
+    Simulates what the scoring engine will do when Red submits a captured flag:
+    hash the submission and compare it against the stored hashes.
+</p>
+<div class="row g-2 mb-3" style="max-width: 48rem;">
+    <div class="col-md-8">
+        <input class="form-control" @bind="testPhrase" placeholder="Submit a phrase to verify" />
+    </div>
+    <div class="col-md-4">
+        <button class="btn btn-outline-primary w-100" @onclick="VerifyAsync">Verify submission</button>
+    </div>
+</div>
+@if (verifyMessage is not null)
+{
+    <div class="alert @(verifyMatched ? "alert-success" : "alert-danger") py-2" style="max-width: 48rem;">
+        @verifyMessage
+    </div>
+}
+
+@code {
+    private List<Flag> flags = [];
+    private Dictionary<int, FlagPlacement> placements = [];
+
+    // Bound to the "create" form inputs.
+    private string newFlagName = "";
+    private string newFlagPhrase = "";
+    private int newFlagPoints = 100;
+    private string? statusMessage;
+
+    // Bound to the "verify" form inputs.
+    private string testPhrase = "";
+    private string? verifyMessage;
+    private bool verifyMatched;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadFlagsAsync();
+    }
+
+    private async Task LoadFlagsAsync()
+    {
+        flags = await Flags.GetFlagsAsync();
+        placements = await Flags.GetPlacementsAsync();
+    }
+
+    private async Task CreateFlagAsync()
+    {
+        // Validate before saving: both fields are required.
+        if (string.IsNullOrWhiteSpace(newFlagName) || string.IsNullOrWhiteSpace(newFlagPhrase))
+        {
+            statusMessage = "Please provide both a flag name and a secret phrase.";
+            return;
+        }
+
+        var placement = await Flags.CreateFlagAsync(newFlagName.Trim(), newFlagPhrase, newFlagPoints);
+        statusMessage = $"Flag '{newFlagName.Trim()}' saved and planted in {placement.DatabaseName}.db / {placement.TableName}.";
+        newFlagName = "";
+        newFlagPhrase = "";
+        newFlagPoints = 100;
+        await LoadFlagsAsync();
+    }
+
+    private async Task DeleteFlagAsync(int id)
+    {
+        await Flags.DeleteFlagAsync(id);
+        await LoadFlagsAsync();
+    }
+
+    private async Task VerifyAsync()
+    {
+        if (string.IsNullOrWhiteSpace(testPhrase))
+        {
+            verifyMatched = false;
+            verifyMessage = "Enter a phrase to verify.";
+            return;
+        }
+
+        var match = await Flags.VerifySubmissionAsync(testPhrase);
+        verifyMatched = match is not null;
+        verifyMessage = match is not null
+            ? $"Match! That phrase unlocks '{match.Name}' (+{match.PointValue} points)."
+            : "No active flag matches that phrase.";
+    }
+}
