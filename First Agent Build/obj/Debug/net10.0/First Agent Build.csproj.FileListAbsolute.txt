@@ -1,0 +1,34 @@
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Debug\net10.0\First Agent Build.exe
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Debug\net10.0\First Agent Build.deps.json
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Debug\net10.0\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Debug\net10.0\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Debug\net10.0\First Agent Build.pdb
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.AssemblyInfoInputs.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.AssemblyInfo.cs
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.csproj.CoreCompileInputs.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\refint\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.pdb
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\First Agent Build.genruntimeconfig.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Debug\net10.0\ref\First Agent Build.dll
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-89c39896022749059b98224d07358446\First Agent Build.exe
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-89c39896022749059b98224d07358446\First Agent Build.deps.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-89c39896022749059b98224d07358446\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-89c39896022749059b98224d07358446\First Agent Build.dll
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-89c39896022749059b98224d07358446\First Agent Build.pdb
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ef32cf75be0041da99d92506e3632f63\First Agent Build.exe
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ef32cf75be0041da99d92506e3632f63\First Agent Build.deps.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ef32cf75be0041da99d92506e3632f63\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ef32cf75be0041da99d92506e3632f63\First Agent Build.dll
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ef32cf75be0041da99d92506e3632f63\First Agent Build.pdb
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ad3b394e11e84fd5a17f7b4d6d477249\First Agent Build.exe
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ad3b394e11e84fd5a17f7b4d6d477249\First Agent Build.deps.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ad3b394e11e84fd5a17f7b4d6d477249\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ad3b394e11e84fd5a17f7b4d6d477249\First Agent Build.dll
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-ad3b394e11e84fd5a17f7b4d6d477249\First Agent Build.pdb
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-6c33de61d8914d0f8ccaf72b3eee69af\First Agent Build.exe
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-6c33de61d8914d0f8ccaf72b3eee69af\First Agent Build.deps.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-6c33de61d8914d0f8ccaf72b3eee69af\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-6c33de61d8914d0f8ccaf72b3eee69af\First Agent Build.dll
+C:\Users\Jaceo\AppData\Local\Temp\FirstAgentBuildValidation-6c33de61d8914d0f8ccaf72b3eee69af\First Agent Build.pdb

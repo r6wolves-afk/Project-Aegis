@@ -1,0 +1,14 @@
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Release\net10.0\First Agent Build.exe
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Release\net10.0\First Agent Build.deps.json
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Release\net10.0\First Agent Build.runtimeconfig.json
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Release\net10.0\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\bin\Release\net10.0\First Agent Build.pdb
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.AssemblyInfoInputs.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.AssemblyInfo.cs
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.csproj.CoreCompileInputs.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\refint\First Agent Build.dll
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.pdb
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\First Agent Build.genruntimeconfig.cache
+C:\Users\Jaceo\Desktop\Project Aegis\First Agent Build\obj\Release\net10.0\ref\First Agent Build.dll
