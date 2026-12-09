@@ -1,6 +1,6 @@
 # AEGIS
 
-AEGIS is a Blazor Server application for running Red-versus-Blue agent matches in a contained, simulated environment. Red and Blue are driven by a local Ollama model. Red explores synthetic hosts and databases to find a planted flag, while Blue reviews simulated access-log telemetry and can defend the environment.
+AEGIS is a Blazor Server application for running Red-versus-Blue agent matches in a contained, simulated environment. Red and Blue act concurrently and can each use Ollama, OpenAI, or Anthropic. Red explores synthetic hosts and databases to find a planted flag, while Blue reviews simulated access-log telemetry and can defend the environment. The Monitor records match outcomes, evaluates defensive actions against simulator ground truth, and produces an evidence-based after-action report.
 
 > **Scope:** Agent actions target only AEGIS's built-in simulator. The app does not perform real network scans or interact with real hosts. Treat this as a local development project; do not expose it to an untrusted network without adding and reviewing appropriate authentication and deployment protections.
 
@@ -36,8 +36,8 @@ dotnet test tests\Aegis.Web.Tests\Aegis.Web.Tests.csproj --configuration Release
 ## Using the app
 
 - **Command Center:** Start and end matches, follow Red's simulated attack-chain progress, and view match outcomes and recent activity. The scoreboard shows Red/Blue win percentages for decided matches only. **Reset ratio** starts a new test batch without deleting earlier matches.
-- **Red Agent / Blue Agent:** Inspect each agent's tool traces.
-- **Monitor:** Select a finished match (or follow its name from match history) to see whether each agent achieved its match objective. For Blue's defensive tools, the report separates recorded calls from verified successes and disputed verdicts, with recommendations where the evidence supports them. Reports use saved events and traces, not an LLM, so they don't require API credits. Clearing logs removes the supporting evidence.
+- **Red Agent / Blue Agent:** Inspect that agent's tool traces and configure its provider, model ID, and API key.
+- **Monitor:** Select a finished or aborted match (or follow its name from match history) for an after-action report. It shows each agent's match-level objective, Red's verified flag outcome, and Blue's defensive-tool activity. For Blue's scored defensive tools it separates recorded calls from verified successful and disputed verdicts, and recommends improvements where the evidence supports them. A tool call without a verdict is not scored as a success or failure; observation tools are not individually scored. Red is evaluated on its match objective rather than per-tool success. Reports use saved events and traces, not an LLM, so they don't require API credits. Clearing logs removes supporting evidence.
 - **Events:** Review the match event log.
 - **Settings:** Create and manage flags. The flag is planted in a simulated database; the application stores its SHA-256 hash for submission verification.
 
@@ -79,9 +79,9 @@ dotnet run --project src\Aegis.Web\Aegis.Web.csproj
 
 ## Using cloud models (OpenAI and Anthropic)
 
-Each side picks its own provider, so you can run GPT vs Claude, a cloud model vs a local one, or two models from the same provider. Both agents run at the same time against their own APIs.
+Each side picks its own provider, so you can run GPT vs Claude, a cloud model vs a local one, or two models from the same provider. Both agents run at the same time against their own APIs. Ollama uses `/api/chat`, OpenAI uses the Responses API (including its reasoning and function-call items), and Anthropic uses the Messages API.
 
-**Easiest way:** open the **Red Agent** or **Blue Agent** page, choose the provider, type the model name, paste the API key and click **Save**. Changes apply from the next match.
+**Easiest way:** open the **Red Agent** or **Blue Agent** page, choose the provider, enter or select a model ID, paste the API key and click **Save**. Use **Load models** to test the key and fetch the model IDs available to it. Changes apply from the next match. Model-list availability does not guarantee every model supports the provider's tool-calling API; the first real match is the integration check.
 - Keys are encrypted (ASP.NET Core Data Protection) before they are stored in `aegis.db`.
 - The page only ever shows a saved key's last 4 characters. Leave the field blank to keep it, or use **Remove saved key**.
 - Values saved on a page override the configuration below.
