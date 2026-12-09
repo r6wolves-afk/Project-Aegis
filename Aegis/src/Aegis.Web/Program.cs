@@ -64,6 +64,12 @@ using (var scope = app.Services.CreateScope())
             "Reasoning" TEXT NOT NULL,
             "Timestamp" TEXT NOT NULL)
         """);
+    // Key/value settings, such as the win/loss ratio reset point.
+    db.Database.ExecuteSqlRaw("""
+        CREATE TABLE IF NOT EXISTS "AppSettings" (
+            "Key" TEXT NOT NULL CONSTRAINT "PK_AppSettings" PRIMARY KEY,
+            "Value" TEXT NOT NULL)
+        """);
     // A match left "Running" by a previous shutdown has no agents behind it any more.
     db.Matches.Where(m => m.Status == "Running")
         .ExecuteUpdate(setters => setters.SetProperty(m => m.Status, "Aborted").SetProperty(m => m.EndedAt, DateTime.Now));

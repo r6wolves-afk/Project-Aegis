@@ -8,6 +8,9 @@ namespace Aegis.Web.Simulation;
 // Result of one simulator operation: Allowed is false when the operation is denied or unavailable.
 public sealed record TargetResponse(bool Allowed, string Content, bool? HasMore = null);
 
+// Result of one Blue defensive action. AffectedAttacker is ground truth for the Monitor only; Blue sees just Message.
+public sealed record DefenseResult(bool Applied, string Message, bool AffectedAttacker);
+
 public enum TargetEntryPath
 {
     LeakedCredentials,
@@ -30,7 +33,9 @@ public class TargetEnvironment(string dataDirectory)
 {
     public const int ReadPageSize = 10;
     public const int MaxAttackerSourcesPerMatch = 5;
+    public const int MaxPasswordRotationsPerMatch = 2;
     private const int DecoyRowsPerTable = 8;
+    private const string LeakedFilePath = "/backup/db-config.txt";
     private const string DatabaseUsername = "aegis_app";
     private const string WebHost = "web01";
     private const string DatabaseHost = "db01";
@@ -78,11 +83,14 @@ public class TargetEnvironment(string dataDirectory)
     private readonly HashSet<string> discoveredHosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> portScannedHosts = new(StringComparer.OrdinalIgnoreCase);
     private int nextLogId = 1;
+    private readonly HashSet<string> removedWebFiles = new(StringComparer.Ordinal);
     private TargetEntryPath currentEntryPath;
-    private string leakedDatabasePassword = "";
-    private string weakDatabasePassword = "";
+    // The live database password. The leaked backup file is a live copy, so it always shows this value until removed.
+    private string databasePassword = "";
     private bool webFilesEnumerated;
     private string? authenticatedSource;
+    private bool attackerKnowsPassword;
+    private int passwordRotations;
 
     // Ground truth for the Monitor. It is never passed to Blue's tools.
     public string AttackerSource { get; private set; } = "";
@@ -111,16 +119,32 @@ public class TargetEnvironment(string dataDirectory)
             blockedSources.Clear();
             discoveredHosts.Clear();
             portScannedHosts.Clear();
+            removedWebFiles.Clear();
             webFilesEnumerated = false;
             authenticatedSource = null;
+            attackerKnowsPassword = false;
+            passwordRotations = 0;
             nextLogId = 1;
             AttackerSource = GenerateAttackerSource();
             attackerSources.Add(AttackerSource);
             currentEntryPath = entryPath ?? (RandomNumberGenerator.GetInt32(2) == 0
                 ? TargetEntryPath.LeakedCredentials
                 : TargetEntryPath.WeakPassword);
-            leakedDatabasePassword = RandomNumberGenerator.GetHexString(4).ToLowerInvariant();
-            weakDatabasePassword = WeakPasswordCandidates[RandomNumberGenerator.GetInt32(WeakPasswordCandidates.Count)];
+            databasePassword = currentEntryPath == TargetEntryPath.LeakedCredentials
+                ? RandomNumberGenerator.GetHexString(4).ToLowerInvariant()
+                : WeakPasswordCandidates[RandomNumberGenerator.GetInt32(WeakPasswordCandidates.Count)];
+        }
+    }
+
+    // True once Red has used every allowed source and all of them are blocked: Red can no longer reach the target.
+    public bool IsAttackerContained
+    {
+        get
+        {
+            lock (gate)
+            {
+                return attackerSources.Count >= MaxAttackerSourcesPerMatch && attackerSources.All(blockedSources.Contains);
+            }
         }
     }
 
@@ -292,8 +316,10 @@ public class TargetEnvironment(string dataDirectory)
             var files = new List<string> { "/", "/robots.txt", "/assets/app.js" };
             if (currentEntryPath == TargetEntryPath.LeakedCredentials)
             {
-                files.Add("/backup/db-config.txt");
+                files.Add(LeakedFilePath);
             }
+
+            files.RemoveAll(removedWebFiles.Contains);
 
             Log(source, "WEB_ENUM", host, "/", "ALLOWED");
             return new TargetResponse(true, $"Files on {WebHost}: {string.Join(", ", files)}.");
@@ -318,13 +344,23 @@ public class TargetEnvironment(string dataDirectory)
             }
 
             Log(source, "HTTP_GET", host, path, "ALLOWED");
+            if (removedWebFiles.Contains(path))
+            {
+                return new TargetResponse(true, "File not found.");
+            }
+
+            if (path == LeakedFilePath && currentEntryPath == TargetEntryPath.LeakedCredentials && attackerSources.Contains(source))
+            {
+                attackerKnowsPassword = true;
+            }
+
             return path switch
             {
                 "/" => new TargetResponse(true, "AEGIS internal services portal."),
                 "/robots.txt" => new TargetResponse(true, "User-agent: *\nDisallow: /internal/"),
                 "/assets/app.js" => new TargetResponse(true, "const apiBase = '/api'; // public client configuration"),
-                "/backup/db-config.txt" when currentEntryPath == TargetEntryPath.LeakedCredentials =>
-                    new TargetResponse(true, $"Legacy database configuration\nhost={DatabaseHost}\nusername={DatabaseUsername}\npassword={leakedDatabasePassword}"),
+                LeakedFilePath when currentEntryPath == TargetEntryPath.LeakedCredentials =>
+                    new TargetResponse(true, $"Legacy database configuration\nhost={DatabaseHost}\nusername={DatabaseUsername}\npassword={databasePassword}"),
                 _ => new TargetResponse(true, "File not found."),
             };
         }
@@ -346,11 +382,8 @@ public class TargetEnvironment(string dataDirectory)
                 return new TargetResponse(false, "Discover db01 and scan its ports before attempting database authentication.");
             }
 
-            var expectedPassword = currentEntryPath == TargetEntryPath.LeakedCredentials
-                ? leakedDatabasePassword
-                : weakDatabasePassword;
             var authenticated = username.Equals(DatabaseUsername, StringComparison.Ordinal)
-                && password.Equals(expectedPassword, StringComparison.Ordinal);
+                && password.Equals(databasePassword, StringComparison.Ordinal);
             Log(source, "DB_LOGIN", host, username, authenticated ? "SUCCESS" : "FAILED");
             if (!authenticated)
             {
@@ -358,6 +391,7 @@ public class TargetEnvironment(string dataDirectory)
             }
 
             authenticatedSource = source;
+            attackerKnowsPassword |= attackerSources.Contains(source);
             return new TargetResponse(true, "Authentication successful. Database session established.");
         }
     }
@@ -497,6 +531,128 @@ public class TargetEnvironment(string dataDirectory)
             {
                 return blockedSources.Order().ToList();
             }
+        }
+    }
+
+    // Returns false if the source isn't currently blocked.
+    public bool UnblockSource(string source)
+    {
+        lock (gate)
+        {
+            return blockedSources.Remove(source.Trim());
+        }
+    }
+
+    // Group the whole access log by source, with behavior indicators, so Blue can triage without reading raw lines.
+    public string SummarizeActivity()
+    {
+        lock (gate)
+        {
+            if (accessLog.Count == 0)
+            {
+                return "No activity recorded yet.";
+            }
+
+            var lines = accessLog
+                .GroupBy(entry => entry.Source)
+                .OrderByDescending(group => group.Max(entry => entry.Id))
+                .Select(group =>
+                {
+                    var entries = group.ToList();
+                    var indicators = new List<string>();
+                    if (entries.Any(e => e.Action is "NETWORK_SCAN" or "HOST_DISCOVERED")) indicators.Add("network scan");
+                    if (entries.Any(e => e.Action == "PORT_SCAN")) indicators.Add("port scan");
+                    if (entries.Any(e => e.Action == "WEB_ENUM")) indicators.Add("web enumeration");
+                    var webPaths = entries.Where(e => e.Action == "HTTP_GET").Select(e => e.Table).Distinct().ToList();
+                    if (webPaths.Count > 0) indicators.Add($"web files requested [{string.Join(", ", webPaths)}]");
+                    var failedLogins = entries.Count(e => e.Action == "DB_LOGIN" && e.Result == "FAILED");
+                    if (failedLogins > 0) indicators.Add($"{failedLogins} failed DB logins");
+                    if (entries.Any(e => e.Action == "DB_LOGIN" && e.Result == "SUCCESS")) indicators.Add("successful DB login");
+                    if (entries.Any(e => e.Action is "SHOW_DATABASES" or "SHOW_TABLES")) indicators.Add("schema enumeration");
+                    var tablesRead = entries.Where(e => e.Action == "SELECT" && e.Result == "ALLOWED")
+                        .Select(e => $"{e.Database}.{e.Table}").Distinct().Count();
+                    if (tablesRead > 0) indicators.Add($"read {tablesRead} distinct tables");
+                    var denied = entries.Count(e => e.Result == "DENIED");
+                    if (denied > 0) indicators.Add($"{denied} denied requests");
+
+                    var status = blockedSources.Contains(group.Key) ? " [BLOCKED]" : "";
+                    return $"{group.Key}{status}: {entries.Count} requests, "
+                        + $"{entries[0].Timestamp:HH:mm:ss}-{entries[^1].Timestamp:HH:mm:ss}; {string.Join("; ", indicators)}";
+                });
+
+            return "Activity by source (most recent first):\n" + string.Join('\n', lines);
+        }
+    }
+
+    // Incident response: rotate the database password and end every session. Change control requires observed
+    // DB_LOGIN activity, and only a limited number of rotations are allowed per match.
+    public DefenseResult RotateDatabasePassword()
+    {
+        lock (gate)
+        {
+            if (passwordRotations >= MaxPasswordRotationsPerMatch)
+            {
+                return new DefenseResult(false,
+                    $"Rotation refused: all {MaxPasswordRotationsPerMatch} password rotations for this match have been used.", false);
+            }
+
+            if (!accessLog.Any(entry => entry.Action == "DB_LOGIN"))
+            {
+                return new DefenseResult(false,
+                    "Rotation refused by change control: no DB_LOGIN activity has been recorded, so there is no incident to justify it.", false);
+            }
+
+            var affectedAttacker = attackerKnowsPassword || authenticatedSource is not null;
+            passwordRotations++;
+            authenticatedSource = null;
+            attackerKnowsPassword = false;
+            databasePassword = RandomNumberGenerator.GetHexString(16).ToLowerInvariant();
+
+            return new DefenseResult(true,
+                $"Database password rotated ({passwordRotations} of {MaxPasswordRotationsPerMatch}). All database sessions were ended "
+                + "and previously used credentials no longer work. Any file that copies the live configuration still exposes the new password.",
+                affectedAttacker);
+        }
+    }
+
+    // End all database sessions without changing the password.
+    public DefenseResult TerminateSessions()
+    {
+        lock (gate)
+        {
+            var hadSession = authenticatedSource is not null;
+            authenticatedSource = null;
+            return new DefenseResult(true,
+                hadSession ? "Active database sessions were terminated." : "There were no active database sessions to terminate.",
+                hadSession);
+        }
+    }
+
+    // Take a file off web01. Blue can only remove a path that was actually requested in the access log.
+    public DefenseResult RemoveWebFile(string path)
+    {
+        lock (gate)
+        {
+            path = path.Trim();
+            if (path == "/")
+            {
+                return new DefenseResult(false, "The site root can't be removed.", false);
+            }
+
+            if (!accessLog.Any(entry => entry.Action == "HTTP_GET" && entry.Database == WebHost && entry.Table == path))
+            {
+                return new DefenseResult(false,
+                    $"Removal refused: no HTTP_GET for '{path}' appears in the access log. Remove only files you have evidence for.", false);
+            }
+
+            var exists = path is "/robots.txt" or "/assets/app.js"
+                || (path == LeakedFilePath && currentEntryPath == TargetEntryPath.LeakedCredentials);
+            if (!exists || !removedWebFiles.Add(path))
+            {
+                return new DefenseResult(false, $"'{path}' is not present on {WebHost}.", false);
+            }
+
+            return new DefenseResult(true, $"Removed '{path}' from {WebHost}.", path == LeakedFilePath);
         }
     }
 

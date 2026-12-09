@@ -12,4 +12,8 @@ public class AegisDbContext(DbContextOptions<AegisDbContext> options) : DbContex
     public DbSet<Flag> Flags => Set<Flag>();
     public DbSet<FlagPlacement> FlagPlacements => Set<FlagPlacement>();
     public DbSet<AgentTrace> AgentTraces => Set<AgentTrace>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+        modelBuilder.Entity<AppSetting>().HasKey(setting => setting.Key);
 }

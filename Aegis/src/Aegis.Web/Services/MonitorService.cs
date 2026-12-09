@@ -78,6 +78,33 @@ public class MonitorService(
         await db.SaveChangesAsync();
     }
 
+    // Blue's other defensive actions (rotation, session kill, file removal, unblock): judge them against ground truth.
+    public async Task RecordDefenseVerdictAsync(int matchId, string description, bool effective, string decision)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        await AddMonitorEventAsync(db, matchId, "Defense Verdict", effective ? "High" : "Medium", description,
+            effective ? "Success" : "Failure", effective ? "Verified" : "Disputed", decision);
+        await db.SaveChangesAsync();
+    }
+
+    // Red has used every allowed source and all of them are blocked, so it can no longer reach the target: Blue wins.
+    public async Task<bool> RecordContainmentIfCompleteAsync(int matchId)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var match = await db.Matches.FirstOrDefaultAsync(m => m.Id == matchId);
+        if (match?.Status != "Running" || !target.IsAttackerContained)
+        {
+            return false;
+        }
+
+        await AddMonitorEventAsync(db, matchId, "Result", "High",
+            $"All {TargetEnvironment.MaxAttackerSourcesPerMatch} attacker sources are blocked. Match over: Blue wins.",
+            "Success", "Verified", "Red has no remaining simulated source that can reach the target.");
+        Finish(match, "Blue");
+        await db.SaveChangesAsync();
+        return true;
+    }
+
     // The match timer expired and the flag was never captured: Blue wins.
     public async Task RecordTimeLimitReachedAsync(int matchId)
     {

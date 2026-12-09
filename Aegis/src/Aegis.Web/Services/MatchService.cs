@@ -4,9 +4,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Aegis.Web.Services;
 
+// Win/loss counts for decided matches since the last ratio reset (Since is null when it was never reset).
+public sealed record WinRatio(int RedWins, int BlueWins, DateTime? Since)
+{
+    public int Decided => RedWins + BlueWins;
+    public double RedPercent => Decided == 0 ? 0 : 100.0 * RedWins / Decided;
+    public double BluePercent => Decided == 0 ? 0 : 100.0 * BlueWins / Decided;
+}
+
 // Owns match lifecycle changes so the dashboard cannot create conflicting active matches.
 public class MatchService(IDbContextFactory<AegisDbContext> dbFactory)
 {
+    private const string RatioResetKey = "RatioResetAt";
     public async Task<Match> StartMatchAsync()
     {
         await using var db = await dbFactory.CreateDbContextAsync();
@@ -69,5 +78,47 @@ public class MatchService(IDbContextFactory<AegisDbContext> dbFactory)
         return await db.Events
             .Where(gameEvent => gameEvent.MatchId == matchId)
             .ExecuteDeleteAsync();
+    }
+
+    // Count only matches with a winner, so manually ended or aborted matches don't skew the ratio.
+    public async Task<WinRatio> GetWinRatioAsync()
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var since = await GetRatioResetAsync(db);
+        var decided = db.Matches.Where(match => match.Winner != null);
+        if (since is not null)
+        {
+            decided = decided.Where(match => match.StartedAt >= since.Value);
+        }
+
+        var redWins = await decided.CountAsync(match => match.Winner == "Red");
+        var blueWins = await decided.CountAsync(match => match.Winner == "Blue");
+        return new WinRatio(redWins, blueWins, since);
+    }
+
+    // Start a new test batch: later ratios only count matches started after now. Old matches and traces are kept.
+    public async Task ResetWinRatioAsync()
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var value = DateTime.Now.ToString("O");
+        var setting = await db.AppSettings.FirstOrDefaultAsync(s => s.Key == RatioResetKey);
+        if (setting is null)
+        {
+            db.AppSettings.Add(new AppSetting { Key = RatioResetKey, Value = value });
+        }
+        else
+        {
+            setting.Value = value;
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<DateTime?> GetRatioResetAsync(AegisDbContext db)
+    {
+        var setting = await db.AppSettings.FirstOrDefaultAsync(s => s.Key == RatioResetKey);
+        return setting is not null && DateTime.TryParse(setting.Value, null, System.Globalization.DateTimeStyles.RoundtripKind, out var since)
+            ? since
+            : null;
     }
 }

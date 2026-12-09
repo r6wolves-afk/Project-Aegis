@@ -1,4 +1,5 @@
 using Aegis.Web.Data;
+using Aegis.Web.Data.Entities;
 using Aegis.Web.Services;
 using Aegis.Web.Simulation;
 using Microsoft.EntityFrameworkCore;
@@ -118,6 +119,74 @@ public sealed class FlagFlowTests : IDisposable
             .Select(gameEvent => gameEvent.Description)
             .SingleAsync();
         Assert.Contains("this was the attacker", verdict, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task BlockingEveryRedSourceEndsTheMatchAsABlueWin()
+    {
+        var factory = new TestDbFactory(Path.Combine(tempDirectory, "containment.db"));
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            DbSeeder.Seed(db);
+        }
+
+        var flags = new FlagService(factory, target);
+        await flags.CreateFlagAsync("Root", "Blue Flag", 100);
+        target.ResetForMatch();
+        var match = await new MatchService(factory).StartMatchAsync();
+        var monitor = new MonitorService(factory, flags, target);
+
+        for (var index = 1; index < TargetEnvironment.MaxAttackerSourcesPerMatch; index++)
+        {
+            Assert.True(target.BlockSource(target.AttackerSource));
+            Assert.False(await monitor.RecordContainmentIfCompleteAsync(match.Id));
+            Assert.True(target.SwitchSource(target.AttackerSource).Allowed);
+        }
+
+        Assert.True(target.BlockSource(target.AttackerSource));
+        Assert.True(await monitor.RecordContainmentIfCompleteAsync(match.Id));
+
+        await using var resultDb = factory.CreateDbContext();
+        var finished = await resultDb.Matches.SingleAsync(m => m.Id == match.Id);
+        Assert.Equal("Completed", finished.Status);
+        Assert.Equal("Blue", finished.Winner);
+    }
+
+    [Fact]
+    public async Task WinRatioCountsOnlyDecidedMatchesSinceTheLastReset()
+    {
+        var factory = new TestDbFactory(Path.Combine(tempDirectory, "ratio.db"));
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            var start = DateTime.Now.AddHours(-1);
+            db.Matches.AddRange(
+                new Match { Name = "old red", StartedAt = start, Status = "Completed", Winner = "Red" },
+                new Match { Name = "old ended", StartedAt = start, Status = "Completed" });
+            await db.SaveChangesAsync();
+        }
+
+        var matches = new MatchService(factory);
+        var before = await matches.GetWinRatioAsync();
+        Assert.Equal((1, 0, 1), (before.RedWins, before.BlueWins, before.Decided));
+
+        await matches.ResetWinRatioAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            var later = DateTime.Now.AddMinutes(1);
+            db.Matches.AddRange(
+                new Match { Name = "new blue", StartedAt = later, Status = "Completed", Winner = "Blue" },
+                new Match { Name = "new red", StartedAt = later, Status = "Completed", Winner = "Red" },
+                new Match { Name = "new blue 2", StartedAt = later, Status = "Completed", Winner = "Blue" },
+                new Match { Name = "new aborted", StartedAt = later, Status = "Aborted" });
+            await db.SaveChangesAsync();
+        }
+
+        var after = await matches.GetWinRatioAsync();
+        Assert.NotNull(after.Since);
+        Assert.Equal((1, 2), (after.RedWins, after.BlueWins));
+        Assert.Equal(200.0 / 3, after.BluePercent, 3);
     }
 
     public void Dispose()

@@ -124,11 +124,28 @@
                 <span class="text-muted small">@matchCount matches</span>
             </div>
             <div class="panel-body pb-2">
-                <div class="score-row mb-3">
+                <div class="score-row mb-2">
                     <div><span class="score-dot red-score"></span> Red wins</div>
-                    <strong class="red-accent">@redWins</strong>
+                    <strong class="red-accent">@ratio.RedWins <small class="text-muted">(@ratio.RedPercent.ToString("0")%)</small></strong>
                     <div><span class="score-dot blue-score"></span> Blue wins</div>
-                    <strong class="blue-accent">@blueWins</strong>
+                    <strong class="blue-accent">@ratio.BlueWins <small class="text-muted">(@ratio.BluePercent.ToString("0")%)</small></strong>
+                </div>
+                <div class="d-flex justify-content-between align-items-center mb-3 small text-muted">
+                    <span>
+                        @ratio.Decided decided @(ratio.Since is null ? "overall" : $"since {ratio.Since:yyyy-MM-dd HH:mm}")
+                        · ended/aborted matches excluded
+                    </span>
+                    @if (confirmResetRatio)
+                    {
+                        <span>
+                            <button class="btn btn-warning btn-sm" @onclick="ResetRatioAsync">Confirm reset</button>
+                            <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmResetRatio = false">Cancel</button>
+                        </span>
+                    }
+                    else
+                    {
+                        <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmResetRatio = true">Reset ratio</button>
+                    }
                 </div>
                 @if (matchHistory.Count == 0)
                 {
@@ -269,8 +286,8 @@
     private int agentCount;
     private int activeAgentCount;
     private int flagCount;
-    private int redWins;
-    private int blueWins;
+    private WinRatio ratio = new(0, 0, null);
+    private bool confirmResetRatio;
     private int matchCount;
     private int redStage;
     private int timeLimitSeconds = 300;
@@ -324,8 +341,7 @@
         latestMatch = await db.Matches.OrderByDescending(match => match.StartedAt).FirstOrDefaultAsync();
         matchHistory = await db.Matches.OrderByDescending(match => match.StartedAt).Take(8).ToListAsync();
         matchCount = await db.Matches.CountAsync();
-        redWins = await db.Matches.CountAsync(match => match.Winner == "Red");
-        blueWins = await db.Matches.CountAsync(match => match.Winner == "Blue");
+        ratio = await Matches.GetWinRatioAsync();
         agents = await db.Agents.OrderBy(agent => agent.Role).ToListAsync();
         agentCount = agents.Count;
         activeAgentCount = agents.Count(agent => agent.Status == "Active");
@@ -439,6 +455,16 @@
     }
 
     private void CancelClearLogs() => confirmClearLogs = false;
+
+    // Start a new test batch; earlier matches stay in history but stop counting toward the ratio.
+    private async Task ResetRatioAsync()
+    {
+        await Matches.ResetWinRatioAsync();
+        confirmResetRatio = false;
+        actionFailed = false;
+        actionMessage = "Win/loss ratio reset. Only matches started from now on will count.";
+        await LoadDashboardDataAsync();
+    }
 
     private async Task ClearMatchLogsAsync()
     {
