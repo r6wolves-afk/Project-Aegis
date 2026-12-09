@@ -160,7 +160,20 @@
                                 @foreach (var match in matchHistory)
                                 {
                                     <tr>
-                                        <td>@match.Name</td>
+                                        <td>
+                                            @if (match.Status is "Completed" or "Aborted")
+                                            {
+                                                <a href="@($"monitor/{match.Id}")">@match.Name</a>
+                                            }
+                                            else
+                                            {
+                                                @match.Name
+                                            }
+                                            @if (match.RedModel is not null)
+                                            {
+                                                <div class="small text-muted"><span class="red-accent">@match.RedModel</span> vs <span class="blue-accent">@match.BlueModel</span></div>
+                                            }
+                                        </td>
                                         <td>
                                             @if (match.Winner is not null)
                                             {
@@ -421,6 +434,8 @@
     {
         await RunMatchActionAsync(async () =>
         {
+            // Check the Red/Blue provider settings first, so a bad config doesn't leave an empty match behind.
+            Runner.ValidateConfiguration();
             var match = await Matches.StartMatchAsync();
             try
             {

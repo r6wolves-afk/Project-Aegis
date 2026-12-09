@@ -151,6 +151,97 @@ public sealed class FlagFlowTests : IDisposable
         var finished = await resultDb.Matches.SingleAsync(m => m.Id == match.Id);
         Assert.Equal("Completed", finished.Status);
         Assert.Equal("Blue", finished.Winner);
+
+        var report = Assert.IsType<MonitorMatchReport>(await monitor.GetMatchReportAsync(match.Id));
+        Assert.Contains("won by containing", report.Summary);
+    }
+
+    [Fact]
+    public async Task MonitorReportUsesOnlyTheSelectedMatchAndDistinguishesVerdictsFromClaims()
+    {
+        var factory = new TestDbFactory(Path.Combine(tempDirectory, "report.db"));
+        var flags = new FlagService(factory, target);
+        var monitor = new MonitorService(factory, flags, target);
+        var match = new Match { Name = "Report match", Status = "Running", StartedAt = DateTime.Now };
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            DbSeeder.Seed(db);
+            var red = await db.Agents.SingleAsync(a => a.Role == "Red");
+            var blue = await db.Agents.SingleAsync(a => a.Role == "Blue");
+            var otherMatch = await db.Matches.SingleAsync();
+            db.Events.AddRange(
+                new GameEvent { Match = match, Agent = red, EventType = "Authentication", Outcome = "Success" },
+                new GameEvent { Match = match, Agent = blue, EventType = "Block Verdict", Outcome = "Success", VerificationStatus = "Verified" },
+                new GameEvent { Match = otherMatch, Agent = red, EventType = "Data Access", Outcome = "Success" });
+            await db.SaveChangesAsync();
+            db.AgentTraces.AddRange(
+                new AgentTrace { MatchId = match.Id, Role = "Blue", ToolName = "rotate_db_password" },
+                new AgentTrace { MatchId = match.Id, Role = "Blue", ToolName = "rotate_db_password" },
+                new AgentTrace { MatchId = match.Id, Role = "Blue", ToolName = "terminate_sessions" },
+                new AgentTrace { MatchId = match.Id, Role = "Blue", ToolName = "read_access_log" },
+                new AgentTrace { MatchId = otherMatch.Id, Role = "Blue", ToolName = "remove_web_file" });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Null(await monitor.GetMatchReportAsync(match.Id));
+
+        await monitor.RecordDefenseVerdictAsync(match.Id, "Password rotation: this disrupted the attacker.", true, "Checked against simulation state.");
+        await monitor.RecordDefenseVerdictAsync(match.Id, "Password rotation: no effect on the attacker.", false, "Checked against simulation state.");
+        await monitor.RecordDefenseVerdictAsync(match.Id, "Legacy defense verdict.", false, "Checked against simulation state.");
+        await monitor.RecordTimeLimitReachedAsync(match.Id);
+
+        var report = Assert.IsType<MonitorMatchReport>(await monitor.GetMatchReportAsync(match.Id));
+        Assert.Equal("Blue", report.Match.Winner);
+        Assert.Contains("won on time", report.Summary);
+        Assert.Contains(report.Observations, text => text.Contains("1 successful, 0 failed or blocked"));
+        Assert.Contains(report.Observations, text => text.Contains("1 verified successful, 2 disputed"));
+        Assert.DoesNotContain(report.Observations, text => text.Contains("data-access"));
+        Assert.Contains(report.Recommendations, text => text.Contains("credential exposure"));
+        Assert.Contains(report.Recommendations, text => text.Contains("disputed defenses"));
+        Assert.Collection(report.BlueTools,
+            rotation =>
+            {
+                Assert.Equal("rotate_db_password", rotation.Tool);
+                Assert.Equal((2, 1, 1), (rotation.RecordedCalls, rotation.VerifiedSuccessful, rotation.Disputed));
+                Assert.Contains("invalidated old credentials", rotation.Recommendation);
+            },
+            termination =>
+            {
+                Assert.Equal("terminate_sessions", termination.Tool);
+                Assert.Equal((1, 0, 0), (termination.RecordedCalls, termination.VerifiedSuccessful, termination.Disputed));
+                Assert.Contains("rejected or skipped", termination.Recommendation);
+            },
+            unattributed =>
+            {
+                Assert.Null(unattributed.RecordedCalls);
+                Assert.Equal(1, unattributed.Disputed);
+            });
+    }
+
+    [Fact]
+    public async Task MonitorReportKeepsAbortedOutcomeWhenLogsAreCleared()
+    {
+        var factory = new TestDbFactory(Path.Combine(tempDirectory, "aborted-report.db"));
+        var match = new Match { Name = "Aborted match", Status = "Running", StartedAt = DateTime.Now };
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            DbSeeder.Seed(db);
+            db.Matches.Add(match);
+            await db.SaveChangesAsync();
+        }
+
+        var monitor = new MonitorService(factory, new FlagService(factory, target), target);
+        await monitor.RecordMatchAbortedAsync(match.Id, "Provider unavailable.");
+        await new MatchService(factory).ClearMatchLogsAsync(match.Id);
+
+        var report = Assert.IsType<MonitorMatchReport>(await monitor.GetMatchReportAsync(match.Id));
+        Assert.Null(report.Match.Winner);
+        Assert.Contains("aborted without a winner", report.Summary);
+        Assert.Contains("logs were cleared", Assert.Single(report.Observations));
+        Assert.Contains("Exclude this match from win-rate comparisons", Assert.Single(report.Recommendations));
+        Assert.Empty(report.BlueTools);
     }
 
     [Fact]

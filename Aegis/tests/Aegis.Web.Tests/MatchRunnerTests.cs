@@ -1,8 +1,10 @@
 using System.Net;
 using System.Text;
+using Aegis.Web.Agents;
 using Aegis.Web.Data;
 using Aegis.Web.Services;
 using Aegis.Web.Simulation;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +22,46 @@ public sealed class MatchRunnerTests : IDisposable
     [InlineData("Captured FLAG{secret} and password=secret123", "Captured FLAG{[redacted]} and password=[redacted]")]
     public void TraceRedactionHidesFlagsAndCredentials(string input, string expected) =>
         Assert.Equal(expected, MatchRunner.Redact(input));
+
+    [Fact]
+    public async Task KeysSavedOnAgentPagesAreEncryptedAndOverrideConfiguration()
+    {
+        Directory.CreateDirectory(tempDirectory);
+        var factory = new TestDbFactory(Path.Combine(tempDirectory, "aegis.db"));
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+        }
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["OPENAI_API_KEY"] = "config-key" })
+            .Build();
+        var store = new AgentSettingsStore(factory, new EphemeralDataProtectionProvider());
+        var agents = new AgentFactory(new TestHttpClientFactory(new HttpClient()), configuration, store);
+
+        await store.SaveAsync("Red", "openai", "gpt-x", "sk-page-key");
+        await store.SaveAsync("Blue", "anthropic", "claude-x", null);
+
+        var red = agents.Resolve("Red");
+        Assert.Equal(("openai", "gpt-x", "sk-page-key"), (red.Provider, red.Model, red.ApiKey));
+        Assert.Contains("Red Agent page", red.KeySource);
+        // Blue has no key on its page and none configured for Anthropic, so the match must not start.
+        var error = Assert.Throws<InvalidOperationException>(() => agents.Validate("Red", "Blue"));
+        Assert.Contains("Blue Agent page", error.Message);
+
+        // Saving again with a blank key keeps the stored key; the database only ever holds the encrypted value.
+        await store.SaveAsync("Red", "openai", "gpt-y", "");
+        Assert.Equal("sk-page-key", agents.Resolve("Red").ApiKey);
+        await using (var db = factory.CreateDbContext())
+        {
+            var stored = await db.AppSettings.SingleAsync(s => s.Key == "Agents:Red:ApiKey");
+            Assert.DoesNotContain("sk-page-key", stored.Value);
+        }
+
+        // Removing the page key falls back to configuration.
+        await store.RemoveApiKeyAsync("Red");
+        Assert.Equal("config-key", agents.Resolve("Red").ApiKey);
+    }
 
     [Fact]
     public async Task AgentsRunConcurrentlyAndTimeLimitAwardsBlueTheWin()
@@ -49,8 +91,11 @@ public sealed class MatchRunnerTests : IDisposable
                 ["Ollama:Model"] = "test-model",
             })
             .Build();
+        var testHttpFactory = new TestHttpClientFactory(httpClient);
+        var agentFactory = new AgentFactory(testHttpFactory, configuration,
+            new AgentSettingsStore(factory, new EphemeralDataProtectionProvider()));
         var runner = new MatchRunner(factory, services.GetRequiredService<IServiceScopeFactory>(),
-            new TestHttpClientFactory(httpClient), target, configuration, NullLogger<MatchRunner>.Instance);
+            target, configuration, agentFactory, NullLogger<MatchRunner>.Instance);
 
         runner.Start(match.Id);
 

@@ -1,0 +1,137 @@
+@page "/monitor"
+@page "/monitor/{MatchId:int}"
+@rendermode InteractiveServer
+@inject IDbContextFactory<AegisDbContext> DbFactory
+@inject MonitorService Reports
+@inject NavigationManager Navigation
+
+<PageTitle>AEGIS - Monitor</PageTitle>
+
+<h1>Monitor</h1>
+<p class="text-muted">Review each agent's match result and see which defensive tools helped or fell short.</p>
+
+@if (matches is null)
+{
+    <p>Loading match reports...</p>
+}
+else if (matches.Count == 0)
+{
+    <p class="text-muted">No finished matches yet.</p>
+}
+else
+{
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <label for="report-match" class="fw-semibold">Match</label>
+        <select id="report-match" class="form-select w-auto" @onchange="SelectMatch">
+            @if (report is null)
+            {
+                <option value="">Select a finished match</option>
+            }
+            @foreach (var match in matches)
+            {
+                <option value="@match.Id" selected="@(match.Id == report?.Match.Id)">@match.Name (@match.Status)</option>
+            }
+        </select>
+    </div>
+
+    @if (report is null)
+    {
+        <p class="alert alert-warning">This match report isn't available. Select a finished match above.</p>
+    }
+    else
+    {
+        <section class="panel mb-3">
+            <div class="panel-heading"><h2>@report.Match.Name</h2></div>
+            <div class="p-3">
+                <p><strong>@report.Summary</strong></p>
+                @if (report.Match.RedModel is not null || report.Match.BlueModel is not null)
+                {
+                    <p class="text-muted">Red: @(report.Match.RedModel ?? "Not recorded") &middot; Blue: @(report.Match.BlueModel ?? "Not recorded")</p>
+                }
+                <h3 class="h5">Red Agent: Match objective</h3>
+                <p>@(report.Match.Winner switch
+                    {
+                        "Red" => "Succeeded: the Monitor verified the flag capture.",
+                        "Blue" => "Not achieved: no flag capture was verified before Blue won.",
+                        _ => "Not scored: the match ended without a winner.",
+                    })</p>
+
+                <h3 class="h5">Blue Agent: Match objective and tool results</h3>
+                <p>@(report.Match.Winner switch
+                    {
+                        "Blue" => "Succeeded: no flag capture was verified before the match ended.",
+                        "Red" => "Not achieved: the Monitor verified a flag capture.",
+                        _ => "Not scored: the match ended without a winner.",
+                    })</p>
+                @if (report.BlueTools.Count == 0)
+                {
+                    <p class="text-muted">No defensive tool calls or Monitor verdicts are available for this match.</p>
+                }
+                else
+                {
+                    <p class="small text-muted">Calls and verdicts are counted separately. A disputed verdict means the Monitor found no benefit or judged the action incorrect. No verdict means the action wasn't scored. Monitoring-only tools are not scored here.</p>
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle">
+                            <thead>
+                                <tr><th scope="col">Tool</th><th scope="col">Recorded calls</th><th scope="col">Verified successes</th><th scope="col">Disputed</th><th scope="col">What to improve</th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var assessment in report.BlueTools)
+                                {
+                                    <tr>
+                                        <th scope="row">@assessment.Tool</th>
+                                        <td>@(assessment.RecordedCalls?.ToString() ?? "Not available")</td>
+                                        <td>@assessment.VerifiedSuccessful</td>
+                                        <td>@assessment.Disputed</td>
+                                        <td>@(assessment.Recommendation ?? "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                <h3 class="h5">Recorded activity</h3>
+                <ul>
+                    @foreach (var observation in report.Observations)
+                    {
+                        <li>@observation</li>
+                    }
+                </ul>
+                <h3 class="h5">Defensive recommendations</h3>
+                <ul class="mb-0">
+                    @foreach (var recommendation in report.Recommendations)
+                    {
+                        <li>@recommendation</li>
+                    }
+                </ul>
+            </div>
+        </section>
+    }
+}
+
+@code {
+    [Parameter] public int? MatchId { get; set; }
+
+    private List<Match>? matches;
+    private MonitorMatchReport? report;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        matches = await db.Matches.AsNoTracking()
+            .Where(m => m.Status == "Completed" || m.Status == "Aborted")
+            .OrderByDescending(m => m.StartedAt).ThenByDescending(m => m.Id)
+            .ToListAsync();
+
+        var selectedId = MatchId ?? matches.FirstOrDefault()?.Id;
+        report = selectedId is int id ? await Reports.GetMatchReportAsync(id) : null;
+    }
+
+    private void SelectMatch(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var id))
+        {
+            Navigation.NavigateTo($"monitor/{id}");
+        }
+    }
+}

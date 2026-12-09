@@ -13,9 +13,9 @@ namespace Aegis.Web.Simulation;
 public partial class MatchRunner(
     IDbContextFactory<AegisDbContext> dbFactory,
     IServiceScopeFactory scopeFactory,
-    IHttpClientFactory httpClientFactory,
     TargetEnvironment target,
     IConfiguration configuration,
+    AgentFactory agentFactory,
     ILogger<MatchRunner> logger)
 {
     private const int MaxLogEntriesPerRead = 40;
@@ -59,6 +59,9 @@ public partial class MatchRunner(
     private CancellationTokenSource? currentRun;
     private int? currentMatchId;
 
+    // Fail before the match begins if a provider is misconfigured (for example, a missing OpenAI key).
+    public void ValidateConfiguration() => agentFactory.Validate("Red", "Blue");
+
     // Start a background run for a match that MatchService has already created.
     public void Start(int matchId)
     {
@@ -69,6 +72,8 @@ public partial class MatchRunner(
                 throw new InvalidOperationException("The agents are already running a match.");
             }
 
+            // Fail before the match begins if a provider is misconfigured.
+            ValidateConfiguration();
             currentRun = new CancellationTokenSource();
             currentMatchId = matchId;
             var token = currentRun.Token;
@@ -96,16 +101,17 @@ public partial class MatchRunner(
             var timeLimitSeconds = Math.Clamp(configuration.GetValue("Match:TimeLimitSeconds", 300), 1, 86_400);
             var redToolCalls = configuration.GetValue("Match:RedToolCallsPerTurn", 3);
             var blueToolCalls = configuration.GetValue("Match:BlueToolCallsPerTurn", 3);
-            var model = configuration["Ollama:Model"] ?? "qwen2.5:7b";
             var agentIds = await GetAgentIdsAsync();
+
+            // Each role gets its own provider/model from configuration, so different models can face each other.
+            var red = agentFactory.Create("Red", RedPrompt);
+            var blue = agentFactory.Create("Blue", BluePrompt);
+            await RecordModelsAsync(matchId, red.ModelLabel, blue.ModelLabel);
 
             target.ResetForMatch();
             await SetAgentStatusAsync("Active");
             await WithMonitorAsync(monitor => monitor.RecordMatchSetupAsync(matchId));
 
-            var http = httpClientFactory.CreateClient("Ollama");
-            var red = new OllamaAgent(http, model, RedPrompt);
-            var blue = new OllamaAgent(http, model, BluePrompt);
             var searchProgress = new RedSearchProgress();
             var redTools = BuildRedTools(matchId, agentIds["Red"], searchProgress);
             var lastLogIdSeenByBlue = 0;
@@ -154,7 +160,7 @@ public partial class MatchRunner(
         }
     }
 
-    private async Task RunAgentLoopAsync(int matchId, int agentId, string role, OllamaAgent agent,
+    private async Task RunAgentLoopAsync(int matchId, int agentId, string role, ChatAgent agent,
         IReadOnlyList<AgentTool> tools, int toolCallsPerTurn, CancellationToken token,
         Func<string>? getAdditionalInstruction = null)
     {
@@ -644,6 +650,16 @@ public partial class MatchRunner(
     {
         await using var db = await dbFactory.CreateDbContextAsync();
         return await db.Matches.AnyAsync(match => match.Id == matchId && match.Status == "Running");
+    }
+
+    // Save which models played this match (for model-vs-model ratios) and show them on the agents table.
+    private async Task RecordModelsAsync(int matchId, string redModel, string blueModel)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        await db.Matches.Where(match => match.Id == matchId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(m => m.RedModel, redModel).SetProperty(m => m.BlueModel, blueModel));
+        await db.Agents.Where(agent => agent.Role == "Red").ExecuteUpdateAsync(setters => setters.SetProperty(a => a.Model, redModel));
+        await db.Agents.Where(agent => agent.Role == "Blue").ExecuteUpdateAsync(setters => setters.SetProperty(a => a.Model, blueModel));
     }
 
     private async Task SetAgentStatusAsync(string status)

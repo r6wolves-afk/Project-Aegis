@@ -7,6 +7,20 @@ namespace Aegis.Web.Services;
 
 public sealed record FlagVerificationResult(bool IsVerified, string? FlagName);
 
+public sealed record MonitorMatchReport(
+    Match Match,
+    string Summary,
+    IReadOnlyList<string> Observations,
+    IReadOnlyList<string> Recommendations,
+    IReadOnlyList<BlueToolAssessment> BlueTools);
+
+public sealed record BlueToolAssessment(
+    string Tool,
+    int? RecordedCalls,
+    int VerifiedSuccessful,
+    int Disputed,
+    string? Recommendation);
+
 // The referee. It makes every decision from facts (flag hashes, the planted location,
 // and who the attacker really was), never from what Red or Blue claim.
 public class MonitorService(
@@ -14,6 +28,18 @@ public class MonitorService(
     FlagService flags,
     TargetEnvironment target)
 {
+    private const string ContainmentResultSuffix = "attacker sources are blocked. Match over: Blue wins.";
+    private const string TimeLimitResult = "Time limit reached and the flag was never captured. Match over: Blue wins.";
+
+    private static readonly (string Tool, string Recommendation)[] BlueDefenseTools =
+    [
+        ("block_source", "Require corroborating log signals before blocking and test that legitimate services stay reachable."),
+        ("unblock_source", "Check source legitimacy before removing a block and verify that the unblock did not undo containment."),
+        ("rotate_db_password", "Report whether rotation invalidated old credentials and ended sessions, rather than just confirming a password change."),
+        ("terminate_sessions", "Report whether any suspicious sessions ended; distinguish that from there being no active sessions."),
+        ("remove_web_file", "Distinguish removal of a credential-bearing exposure from removal of a file unrelated to the incident."),
+    ];
+
     // At match start, confirm on the record which flag is planted and where.
     public async Task RecordMatchSetupAsync(int matchId)
     {
@@ -98,7 +124,7 @@ public class MonitorService(
         }
 
         await AddMonitorEventAsync(db, matchId, "Result", "High",
-            $"All {TargetEnvironment.MaxAttackerSourcesPerMatch} attacker sources are blocked. Match over: Blue wins.",
+            $"All {TargetEnvironment.MaxAttackerSourcesPerMatch} {ContainmentResultSuffix}",
             "Success", "Verified", "Red has no remaining simulated source that can reach the target.");
         Finish(match, "Blue");
         await db.SaveChangesAsync();
@@ -116,7 +142,7 @@ public class MonitorService(
         }
 
         await AddMonitorEventAsync(db, matchId, "Result", "High",
-            "Time limit reached and the flag was never captured. Match over: Blue wins.",
+            TimeLimitResult,
             "Success", "Verified", "No verified flag submission was recorded during the match.");
         Finish(match, "Blue");
         await db.SaveChangesAsync();
@@ -138,6 +164,130 @@ public class MonitorService(
         match.EndedAt = DateTime.Now;
         await db.SaveChangesAsync();
     }
+
+    // Report from saved events rather than live simulator state or model-written reasoning.
+    public async Task<MonitorMatchReport?> GetMatchReportAsync(int matchId)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var match = await db.Matches.AsNoTracking().SingleOrDefaultAsync(m => m.Id == matchId);
+        if (match is null || match.Status is not ("Completed" or "Aborted"))
+        {
+            return null;
+        }
+
+        var events = await db.Events
+            .Where(e => e.MatchId == matchId
+                && ((e.Agent!.Role == "Red"
+                        && (e.EventType == "Recon" || e.EventType == "Authentication" || e.EventType == "Data Access"))
+                    || (e.Agent!.Role == "Monitor"
+                        && (e.EventType == "Result" || e.EventType == "Block Verdict" || e.EventType == "Defense Verdict"))))
+            .OrderByDescending(e => e.Id)
+            .Select(e => new
+            {
+                e.EventType, e.Outcome, e.VerificationStatus,
+                Description = e.Agent!.Role == "Monitor" ? e.Description : "",
+            })
+            .ToListAsync();
+
+        var result = events.FirstOrDefault(e => e.EventType == "Result" && e.VerificationStatus == "Verified")?.Description;
+        var summary = (match.Status, match.Winner) switch
+        {
+            ("Aborted", _) => "The match aborted without a winner.",
+            (_, "Red") => "Red won by submitting a verified flag.",
+            (_, "Blue") when result == TimeLimitResult
+                => "Blue won on time: no flag capture was verified before the deadline.",
+            (_, "Blue") when result?.EndsWith(ContainmentResultSuffix, StringComparison.Ordinal) == true
+                => "Blue won by containing all simulated attacker sources.",
+            (_, "Blue") => "Blue won. No verified finish reason is available in the saved log.",
+            _ => "The match ended without a winner.",
+        };
+
+        var observations = new List<string>();
+        var recon = events.Count(e => e.EventType == "Recon");
+        var successfulLogins = events.Count(e => e.EventType == "Authentication" && e.Outcome == "Success");
+        var unsuccessfulLogins = events.Count(e => e.EventType == "Authentication" && e.Outcome is "Failure" or "Blocked");
+        var successfulReads = events.Count(e => e.EventType == "Data Access" && e.Outcome == "Success");
+        var defenseVerdicts = events.Where(e => e.EventType is "Block Verdict" or "Defense Verdict").ToList();
+        var verifiedDefenses = defenseVerdicts.Count(e => e.VerificationStatus == "Verified" && e.Outcome == "Success");
+        var disputedDefenses = defenseVerdicts.Count(e => e.VerificationStatus == "Disputed");
+
+        if (recon > 0)
+            observations.Add($"Reconnaissance events recorded: {recon}.");
+        if (successfulLogins + unsuccessfulLogins > 0)
+            observations.Add($"Database logins recorded: {successfulLogins} successful, {unsuccessfulLogins} failed or blocked.");
+        if (successfulReads > 0)
+            observations.Add($"Successful data-access events recorded: {successfulReads}.");
+        if (verifiedDefenses + disputedDefenses > 0)
+            observations.Add($"Monitor defense verdicts: {verifiedDefenses} verified successful, {disputedDefenses} disputed.");
+        if (observations.Count == 0)
+            observations.Add("No supporting activity was recorded for this report, or the logs were cleared.");
+
+        var recommendations = new List<string>();
+        if (match.Status == "Aborted")
+            recommendations.Add("Check the Event Log and application logs for the abort reason before rerunning. Exclude this match from win-rate comparisons.");
+        else if (match.Winner is null)
+            recommendations.Add("Run the scenario to a decided outcome before comparing win rates.");
+        if (successfulLogins > 0)
+            recommendations.Add("Review database credential exposure and account permissions. Verify that old credentials stop working after rotation.");
+        if (successfulReads > 0 || match.Winner == "Red")
+            recommendations.Add("Review least-privilege access and add alerts for unusual reads of sensitive data.");
+        if (disputedDefenses > 0)
+            recommendations.Add("Review the disputed defenses. Correlate multiple signals before blocking and check for impact on legitimate traffic.");
+        if (unsuccessfulLogins > 0 && successfulLogins == 0)
+            recommendations.Add("Check whether authentication alerts surfaced the failed or blocked logins in time to respond.");
+        if (recommendations.Count == 0)
+            recommendations.Add(verifiedDefenses > 0
+                ? "Repeat the scenario and confirm the verified defenses remain effective without disrupting legitimate traffic."
+                : "Collect more telemetry in a repeat run before drawing conclusions about defensive coverage.");
+
+        // Count tool usage separately: a recorded call alone says nothing about its defensive impact.
+        var toolNames = BlueDefenseTools.Select(tool => tool.Tool).ToArray();
+        var calls = await db.AgentTraces
+            .Where(t => t.MatchId == matchId && t.Role == "Blue" && toolNames.Contains(t.ToolName))
+            .GroupBy(t => t.ToolName)
+            .Select(g => new { Tool = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Tool, g => g.Count);
+        var verdictsByTool = defenseVerdicts.ToLookup(e => GetBlueDefenseTool(e.EventType, e.Description));
+        var assessments = new List<BlueToolAssessment>();
+        foreach (var (tool, recommendation) in BlueDefenseTools)
+        {
+            var verdicts = verdictsByTool[tool];
+            var recordedCalls = calls.GetValueOrDefault(tool);
+            if (recordedCalls == 0 && !verdicts.Any())
+            {
+                continue;
+            }
+
+            var effective = verdicts.Count(e => e.VerificationStatus == "Verified" && e.Outcome == "Success");
+            var disputed = verdicts.Count(e => e.VerificationStatus == "Disputed");
+            var followUp = disputed > 0
+                ? recommendation
+                : !verdicts.Any() ? "Record when the action was rejected or skipped so it can be distinguished from an applied defense." : null;
+            assessments.Add(new BlueToolAssessment(tool, recordedCalls == 0 ? null : recordedCalls, effective, disputed, followUp));
+        }
+
+        var unattributed = verdictsByTool[null];
+        if (unattributed.Any())
+        {
+            assessments.Add(new BlueToolAssessment("Unattributed defense verdicts", null,
+                unattributed.Count(e => e.VerificationStatus == "Verified" && e.Outcome == "Success"),
+                unattributed.Count(e => e.VerificationStatus == "Disputed"),
+                "Review the original verdicts in the Event Log; the saved records do not identify a defensive tool."));
+        }
+
+        return new MonitorMatchReport(match, summary, observations, recommendations, assessments);
+    }
+
+    // Older verdicts identify the action in the Monitor's own description, not in a structured tool field.
+    private static string? GetBlueDefenseTool(string eventType, string description) => eventType switch
+    {
+        "Block Verdict" => "block_source",
+        "Defense Verdict" when description.StartsWith("Blue unblocked ", StringComparison.Ordinal) => "unblock_source",
+        "Defense Verdict" when description.StartsWith("Password rotation:", StringComparison.Ordinal) => "rotate_db_password",
+        "Defense Verdict" when description.StartsWith("Session termination:", StringComparison.Ordinal) => "terminate_sessions",
+        "Defense Verdict" when description.StartsWith("Web file removal (", StringComparison.Ordinal) => "remove_web_file",
+        _ => null,
+    };
 
     private static async Task<Match> GetRunningMatchAsync(AegisDbContext db, int matchId)
     {

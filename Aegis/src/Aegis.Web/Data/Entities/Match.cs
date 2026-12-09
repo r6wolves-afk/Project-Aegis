@@ -12,6 +12,8 @@ public class Match
     public int RedScore { get; set; }
     public int BlueScore { get; set; }
     public string? Winner { get; set; }             // Null until the match is decided
+    public string? RedModel { get; set; }           // e.g. "openai/gpt-..." or "ollama/qwen2.5:7b"
+    public string? BlueModel { get; set; }
 
     // One match has many events (EF Core navigation property).
     public List<GameEvent> Events { get; set; } = [];

@@ -1,0 +1,227 @@
+@using Aegis.Web.Agents
+@inject AgentSettingsStore Store
+@inject AgentFactory Agents
+
+@* Provider, model and API key for one side. Used on the Red Agent and Blue Agent pages; changes apply to the next match. *@
+<div class="card mb-4" style="max-width: 56rem;">
+    <div class="card-header fw-semibold">@Role model &amp; API key</div>
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label">Provider</label>
+                <select class="form-select" @bind="provider" @bind:after="OnProviderChanged">
+                    @foreach (var (id, option) in AgentFactory.Providers)
+                    {
+                        <option value="@id">@option.Name</option>
+                    }
+                </select>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">Model ID</label>
+                <input class="form-control" @bind="model" placeholder="@ModelPlaceholder" list="@ModelListId" />
+                @* Suggestions come from the provider's own model list (click "Load models"). *@
+                <datalist id="@ModelListId">
+                    @foreach (var id in availableModels)
+                    {
+                        <option value="@id"></option>
+                    }
+                </datalist>
+            </div>
+            @if (IsCloudProvider)
+            {
+                <div class="col-md-5">
+                    <label class="form-label">API key</label>
+                    @* Never pre-filled: a saved key is only ever shown as its last 4 characters. *@
+                    <input class="form-control" type="password" autocomplete="new-password" @bind="apiKey"
+                           placeholder="@(savedKeyHint is null ? "Paste API key" : "Leave blank to keep the saved key")" />
+                </div>
+            }
+        </div>
+
+        <div class="mt-3 d-flex gap-2">
+            <button class="btn btn-primary" @onclick="SaveAsync" disabled="@busy">Save</button>
+            <button class="btn btn-outline-secondary" @onclick="LoadModelsAsync" disabled="@busy">Load models</button>
+            @if (savedKeyHint is not null)
+            {
+                <button class="btn btn-outline-danger" @onclick="RemoveKeyAsync" disabled="@busy">Remove saved key</button>
+            }
+        </div>
+        @if (availableModels.Count > 0)
+        {
+            <div class="small text-muted mt-2">@availableModels.Count models available. Click the Model ID box to pick one.</div>
+        }
+
+        <div class="small text-muted mt-3">
+            Next match: <strong>@resolved?.ProviderName / @(string.IsNullOrWhiteSpace(resolved?.Model) ? "(no model)" : resolved.Model)</strong>
+            @if (resolved is not null && AgentFactory.Providers.TryGetValue(resolved.Provider, out var info) && info.KeyVariable is not null)
+            {
+                <span> · API key: </span>
+                @if (savedKeyHint is not null)
+                {
+                    <span>saved on this page (ending <code>@savedKeyHint</code>), stored encrypted</span>
+                }
+                else if (resolved.ApiKey is not null)
+                {
+                    <span>from configuration (user secrets / environment)</span>
+                }
+                else
+                {
+                    <span class="text-danger">not set</span>
+                }
+            }
+        </div>
+
+        @if (message is not null)
+        {
+            <div class="alert @(messageIsError ? "alert-warning" : "alert-success") py-2 mt-3 mb-0">@message</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Role { get; set; } = "";
+
+    private string provider = "ollama";
+    private string model = "";
+    private string apiKey = "";
+    private string? savedKeyHint;
+    private ResolvedAgentSettings? resolved;
+    private string? message;
+    private bool messageIsError;
+    private IReadOnlyList<string> availableModels = [];
+    private bool busy;
+
+    private string ModelListId => $"models-{Role}";
+
+    private bool IsCloudProvider => AgentFactory.Providers.TryGetValue(provider, out var info) && info.KeyVariable is not null;
+
+    private string ModelPlaceholder => provider switch
+    {
+        "openai" => "OpenAI model name",
+        "anthropic" => "Claude model name",
+        _ => "Blank = default Ollama model",
+    };
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        provider = resolved!.Provider;
+        model = resolved.Model;
+    }
+
+    // Reload what the next match will use, and the last 4 characters of a key saved on this page.
+    private void Refresh()
+    {
+        resolved = Agents.Resolve(Role);
+        var saved = Store.Get(Role);
+        savedKeyHint = saved.ApiKey is { Length: > 4 } key ? "…" + key[^4..] : saved.ApiKey is null ? null : "…";
+        if (saved.KeyUnreadable)
+        {
+            ShowMessage("The saved API key can't be decrypted on this machine. Paste it again and save.", isError: true);
+        }
+    }
+
+    // A model name from one provider is meaningless for another, so clear it (and the loaded list) when the provider changes.
+    private void OnProviderChanged()
+    {
+        model = "";
+        availableModels = [];
+    }
+
+    // The key to talk to the provider with: one typed in the box, else the key the next match would use for this provider.
+    private string? KeyForProvider() =>
+        !string.IsNullOrWhiteSpace(apiKey) ? apiKey.Trim() : resolved?.Provider == provider ? resolved.ApiKey : null;
+
+    private async Task<bool> TryLoadModelsAsync()
+    {
+        if (IsCloudProvider && KeyForProvider() is null)
+        {
+            ShowMessage("Paste the API key first, then load models.", isError: true);
+            return false;
+        }
+
+        try
+        {
+            availableModels = await Agents.ListModelsAsync(provider, KeyForProvider());
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            availableModels = [];
+            ShowMessage(ex is InvalidOperationException ? ex.Message : $"Couldn't reach the provider: {ex.Message}", isError: true);
+            return false;
+        }
+    }
+
+    private async Task LoadModelsAsync()
+    {
+        busy = true;
+        try
+        {
+            if (await TryLoadModelsAsync())
+            {
+                ShowMessage($"Key works. Loaded {availableModels.Count} model IDs; pick one in the Model ID box, then Save.", isError: false);
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        try
+        {
+            // Check the model ID with the provider first: a display name like "GPT-6 Luna" makes every match abort.
+            model = model.Trim();
+            message = null;
+            var checkedWithProvider = await TryLoadModelsAsync();
+            var checkProblem = checkedWithProvider ? null : message;
+            if (checkedWithProvider && !string.IsNullOrEmpty(model)
+                && !availableModels.Contains(model, StringComparer.Ordinal))
+            {
+                var suggestions = availableModels.Where(id => id.Contains(model.Replace(' ', '-'), StringComparison.OrdinalIgnoreCase)).Take(5).ToList();
+                ShowMessage($"Not saved: '{model}' isn't a model ID {AgentFactory.Providers[provider].Name} offers"
+                    + (IsCloudProvider ? " for this key. " : ". ")
+                    + (suggestions.Count > 0 ? $"Did you mean: {string.Join(", ", suggestions)}?" : "Pick one from the Model ID box."), isError: true);
+                return;
+            }
+
+            await Store.SaveAsync(Role, provider, model, IsCloudProvider ? apiKey : null);
+            apiKey = "";
+            Refresh();
+
+            // Report straight away if the next match would refuse to start with these settings.
+            try
+            {
+                Agents.Validate(Role);
+                ShowMessage(checkProblem is not null
+                    ? $"Saved, but the model couldn't be checked: {checkProblem}"
+                    : $"Saved. {Role} will use {resolved!.ProviderName} / {resolved.Model} from the next match.", isError: checkProblem is not null);
+            }
+            catch (InvalidOperationException ex)
+            {
+                ShowMessage("Saved, but not ready yet: " + ex.Message, isError: true);
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RemoveKeyAsync()
+    {
+        await Store.RemoveApiKeyAsync(Role);
+        Refresh();
+        ShowMessage("Saved key removed.", isError: false);
+    }
+
+    private void ShowMessage(string text, bool isError)
+    {
+        message = text;
+        messageIsError = isError;
+    }
+}

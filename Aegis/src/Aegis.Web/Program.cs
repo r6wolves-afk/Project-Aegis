@@ -1,7 +1,9 @@
+using Aegis.Web.Agents;
 using Aegis.Web.Components;
 using Aegis.Web.Data;
 using Aegis.Web.Services;
 using Aegis.Web.Simulation;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -24,12 +26,28 @@ builder.Services.AddScoped<MonitorService>();
 var targetDirectory = Path.Combine(builder.Environment.ContentRootPath, builder.Configuration["TargetSim:DataDirectory"] ?? "TargetData");
 builder.Services.AddSingleton(new TargetEnvironment(targetDirectory));
 
-// Red and Blue talk to a local Ollama model; the runner drives one match at a time.
-builder.Services.AddHttpClient("Ollama", client =>
+// Red and Blue each use a provider (Ollama, OpenAI or Anthropic) chosen on their agent page or in configuration;
+// the runner drives one match at a time.
+builder.Services.AddHttpClient(AgentFactory.OllamaClientName, client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["Ollama:BaseUrl"] ?? "http://localhost:11434/");
     client.Timeout = TimeSpan.FromMinutes(3);
 });
+builder.Services.AddHttpClient(AgentFactory.OpenAIClientName, client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["OpenAI:BaseUrl"] ?? "https://api.openai.com/v1/");
+    client.Timeout = TimeSpan.FromMinutes(3);
+});
+builder.Services.AddHttpClient(AgentFactory.AnthropicClientName, client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["Anthropic:BaseUrl"] ?? "https://api.anthropic.com/v1/");
+    client.Timeout = TimeSpan.FromMinutes(3);
+});
+// Provider, model and API key entered on the Red/Blue Agent pages. Keys are encrypted with Data Protection;
+// a fixed application name keeps saved keys readable across restarts and builds.
+builder.Services.AddDataProtection().SetApplicationName("Aegis");
+builder.Services.AddSingleton<AgentSettingsStore>();
+builder.Services.AddSingleton<AgentFactory>();
 builder.Services.AddSingleton<MatchRunner>();
 
 var app = builder.Build();
@@ -70,6 +88,17 @@ using (var scope = app.Services.CreateScope())
             "Key" TEXT NOT NULL CONSTRAINT "PK_AppSettings" PRIMARY KEY,
             "Value" TEXT NOT NULL)
         """);
+    // Add the per-match model columns to databases created before model tracking existed.
+    var matchColumns = db.Database.SqlQueryRaw<string>("""SELECT "name" AS "Value" FROM pragma_table_info('Matches')""").ToList();
+    if (!matchColumns.Contains("RedModel"))
+    {
+        db.Database.ExecuteSqlRaw("""ALTER TABLE "Matches" ADD COLUMN "RedModel" TEXT NULL""");
+    }
+
+    if (!matchColumns.Contains("BlueModel"))
+    {
+        db.Database.ExecuteSqlRaw("""ALTER TABLE "Matches" ADD COLUMN "BlueModel" TEXT NULL""");
+    }
     // A match left "Running" by a previous shutdown has no agents behind it any more.
     db.Matches.Where(m => m.Status == "Running")
         .ExecuteUpdate(setters => setters.SetProperty(m => m.Status, "Aborted").SetProperty(m => m.EndedAt, DateTime.Now));
